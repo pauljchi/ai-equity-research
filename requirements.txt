@@ -6,7 +6,7 @@ lxml
 # Encode text and rank passages
 numpy
 onnxruntime
-tokenizers
+tokenizers==0.22.2
 
 # Call AWS services
 boto3
