@@ -1,0 +1,16 @@
+{
+  "filings": [
+    {
+      "filing_id": "nvda-2026",
+      "ticker": "NVDA",
+      "issuer": "NVIDIA Corporation",
+      "cik": "0001045810",
+      "form": "10-K",
+      "fiscal_year": 2026,
+      "period_end": "2026-01-25",
+      "filing_date": "2026-02-25",
+      "accession_number": "0001045810-26-000021",
+      "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000104581026000021/nvda-20260125.htm"
+    }
+  ]
+}

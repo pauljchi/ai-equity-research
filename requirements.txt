@@ -1,0 +1,15 @@
+# Download and parse SEC filings
+requests
+beautifulsoup4
+lxml
+
+# Encode text and rank passages
+numpy
+onnxruntime
+tokenizers
+
+# Call AWS services
+boto3
+
+# Run automated tests
+pytest
