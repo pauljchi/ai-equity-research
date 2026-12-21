@@ -11,6 +11,42 @@
       "filing_date": "2026-02-25",
       "accession_number": "0001045810-26-000021",
       "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000104581026000021/nvda-20260125.htm"
+    },
+    {
+      "filing_id": "nvda-2025",
+      "ticker": "NVDA",
+      "issuer": "NVIDIA Corporation",
+      "cik": "0001045810",
+      "form": "10-K",
+      "fiscal_year": 2025,
+      "period_end": "2025-01-26",
+      "filing_date": "2025-02-26",
+      "accession_number": "0001045810-25-000023",
+      "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000104581025000023/nvda-20250126.htm"
+    },
+    {
+      "filing_id": "amd-2025",
+      "ticker": "AMD",
+      "issuer": "Advanced Micro Devices, Inc.",
+      "cik": "0000002488",
+      "form": "10-K",
+      "fiscal_year": 2025,
+      "period_end": "2025-12-27",
+      "filing_date": "2026-02-04",
+      "accession_number": "0000002488-26-000018",
+      "source_url": "https://www.sec.gov/Archives/edgar/data/2488/000000248826000018/amd-20251227.htm"
+    },
+    {
+      "filing_id": "amd-2024",
+      "ticker": "AMD",
+      "issuer": "Advanced Micro Devices, Inc.",
+      "cik": "0000002488",
+      "form": "10-K",
+      "fiscal_year": 2024,
+      "period_end": "2024-12-28",
+      "filing_date": "2025-02-05",
+      "accession_number": "0000002488-25-000012",
+      "source_url": "https://www.sec.gov/Archives/edgar/data/2488/000000248825000012/amd-20241228.htm"
     }
   ]
 }

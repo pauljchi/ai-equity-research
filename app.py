@@ -14,16 +14,30 @@ INDEX_ROOT = Path(__file__).resolve().parent / "data" / "index"
 TOP_K = 3
 
 
-def find_local_index(filing_id: str) -> Path:
-    matches = [
-        manifest.parent
-        for manifest in INDEX_ROOT.glob("*/manifest.json")
-        if manifest.parent.name.startswith(f"{filing_id}-")
-    ]
-    if not matches:
-        raise ValueError(f"No local index for {filing_id}. Run ingest.py first.")
+def find_local_index(filing_ids: str | list[str]) -> Path:
+    # One index must contain every requested filing for a comparison.
+    requested = {filing_ids} if isinstance(filing_ids, str) else set(filing_ids)
+    matches = []
 
-    return max(matches, key=lambda path: path.stat().st_mtime_ns)
+    for manifest_path in INDEX_ROOT.glob("*/manifest.json"):
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        indexed = {filing["filing_id"] for filing in manifest["filings"]}
+        if requested.issubset(indexed):
+            matches.append(manifest_path.parent)
+
+    if not matches:
+        names = ", ".join(sorted(requested))
+        raise ValueError(f"No local index covers {names}. Run ingest.py first.")
+
+    # Prefer the combined corpus, then the most recently created or updated folder.
+    return max(
+        matches,
+        key=lambda path: (
+            path.name.startswith("corpus-"),
+            path.stat().st_mtime_ns,
+            path.name,
+        ),
+    )
 
 
 def load_index(index_dir: Path) -> tuple[list[dict], np.ndarray]:
@@ -38,6 +52,8 @@ def load_index(index_dir: Path) -> tuple[list[dict], np.ndarray]:
     chunks = [json.loads(line) for line in chunk_data.splitlines()]
     vectors = np.load(index_dir / "vectors.npy", allow_pickle=False)
 
+    # These checks catch an index built with incompatible dimensions or a
+    # passage count that cannot line up with the vector rows.
     if len(chunks) != manifest["row_count"]:
         raise ValueError("The passage count differs from the manifest.")
     if vectors.shape != (len(chunks), VECTOR_SIZE):
@@ -57,6 +73,8 @@ def keyword_scores(question: str, passages: list[str]) -> np.ndarray:
         for passage in passages
     ]
 
+    # A match for a rare term contributes more than a match for a word
+    # found throughout the filing.
     scores = np.zeros(len(passages), dtype=np.float32)
     total_weight = 0.0
     for word in sorted(query_words):
@@ -80,6 +98,7 @@ def retrieve(
     vectors: np.ndarray,
     encoder: TextEncoder,
 ) -> list[tuple[dict, float]]:
+    # Rank each filing separately so one company cannot fill all the slots.
     rows = [
         row for row, chunk in enumerate(chunks)
         if chunk["filing_id"] == filing_id
@@ -90,10 +109,13 @@ def retrieve(
     query_vector = encoder.encode([question])[0]
     dense_scores = vectors[rows] @ query_vector
     passages = [chunks[row]["text"] for row in rows]
+
     exact_scores = keyword_scores(question, passages)
     scores = dense_scores + 0.35 * exact_scores
     ranked = np.argsort(-scores, kind="stable")[:TOP_K]
 
+    # Give the strongest exact-word match the last slot if the combined
+    # ranking would otherwise leave it out.
     best_keyword = max(
         range(len(passages)),
         key=lambda position: (exact_scores[position], dense_scores[position]),
@@ -104,24 +126,68 @@ def retrieve(
     return [(chunks[rows[position]], float(scores[position])) for position in ranked]
 
 
+def add_following_context(
+    ranked: list[tuple[dict, float]],
+    chunks: list[dict],
+) -> list[tuple[dict, float | None]]:
+    # Consecutive rows are overlapping windows within a filing section.
+    row_by_id = {chunk["chunk_id"]: row for row, chunk in enumerate(chunks)}
+    included = {chunk["chunk_id"] for chunk, _ in ranked}
+    evidence = []
+
+    for chunk, score in ranked:
+        evidence.append((chunk, score))
+        next_row = row_by_id[chunk["chunk_id"]] + 1
+        if next_row >= len(chunks):
+            continue
+
+        neighbor = chunks[next_row]
+        neighbor_id = neighbor["chunk_id"]
+        if (
+            neighbor["filing_id"] == chunk["filing_id"]
+            and neighbor["item"] == chunk["item"]
+            and neighbor_id not in included
+        ):
+            # The neighbor adds context. It has no ranking score of its own.
+            evidence.append((neighbor, None))
+            included.add(neighbor_id)
+
+    return evidence
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Search the local filing index.")
-    parser.add_argument("--filing", required=True, help="A filing ID from filings.json.")
+    parser.add_argument(
+        "--filing",
+        action="append",
+        required=True,
+        help="A filing ID from filings.json. Repeat to search two filings.",
+    )
     parser.add_argument("--question", required=True, help="Your research question.")
     args = parser.parse_args()
 
+    filing_ids = args.filing
+    if len(filing_ids) > 2 or len(set(filing_ids)) != len(filing_ids):
+        parser.error("Choose one or two different filings.")
+
     try:
-        index_dir = find_local_index(args.filing)
+        index_dir = find_local_index(filing_ids)
         chunks, vectors = load_index(index_dir)
-        results = retrieve(args.question, args.filing, chunks, vectors, TextEncoder())
+        encoder = TextEncoder()
+        results_by_filing = {
+            filing_id: retrieve(args.question, filing_id, chunks, vectors, encoder)
+            for filing_id in filing_ids
+        }
     except (OSError, ValueError) as error:
         parser.error(str(error))
 
     print(f"Index: {index_dir.name}")
-    for rank, (chunk, score) in enumerate(results, start=1):
-        print(f"\n{rank}. {chunk['chunk_id']} | retrieval score {score:.3f}")
-        print(chunk["text"])
-        print(f"SEC source: {chunk['source_url']}")
+    for filing_id, results in results_by_filing.items():
+        print(f"\nFiling: {filing_id}")
+        for rank, (chunk, score) in enumerate(results, start=1):
+            print(f"\n{rank}. {chunk['chunk_id']} | retrieval score {score:.3f}")
+            print(chunk["text"])
+            print(f"SEC source: {chunk['source_url']}")
 
 
 if __name__ == "__main__":
