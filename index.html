@@ -1,0 +1,335 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Equity Research Assistant</title>
+  <style>
+    :root {
+      font: 16px/1.5 system-ui, sans-serif;
+      color: #182829;
+      background: #f3f6f4;
+    }
+
+    * { box-sizing: border-box; }
+    [hidden] { display: none; }
+
+    main {
+      width: min(100% - 2rem, 49rem);
+      margin: 3rem auto;
+    }
+
+    h1 {
+      margin: 0;
+      font: 700 clamp(2rem, 5vw, 3rem)/1.1 Georgia, serif;
+    }
+
+    header p { margin: .65rem 0 1.5rem; color: #425757; }
+
+    form, article {
+      padding: clamp(1rem, 3vw, 1.5rem);
+      border: 1px solid #cddbd5;
+      border-radius: .85rem;
+      background: white;
+    }
+
+    fieldset { padding: 0; border: 0; margin: 0 0 1rem; }
+    legend, .field-label { font-weight: 650; margin-bottom: .45rem; }
+    .field-label { display: block; }
+
+    .filings {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+      gap: .5rem;
+    }
+
+    .filings label {
+      display: flex;
+      gap: .55rem;
+      align-items: center;
+      padding: .55rem .7rem;
+      border: 1px solid #d7e2dc;
+      border-radius: .45rem;
+      cursor: pointer;
+    }
+
+    input[type="checkbox"] { accent-color: #176354; }
+
+    textarea, input[type="password"] {
+      width: 100%;
+      padding: .7rem;
+      margin-bottom: .9rem;
+      border: 1px solid #9eafaa;
+      border-radius: .45rem;
+      color: inherit;
+      background: white;
+      font: inherit;
+    }
+
+    textarea { resize: vertical; }
+
+    button {
+      padding: .65rem 1.2rem;
+      border: 0;
+      border-radius: .45rem;
+      color: white;
+      background: #176354;
+      font: inherit;
+      font-weight: 650;
+      cursor: pointer;
+    }
+
+    button:disabled { opacity: .65; cursor: wait; }
+
+    :focus-visible { outline: 3px solid #267cbd; outline-offset: 2px; }
+    a { color: #125d50; overflow-wrap: anywhere; }
+
+    #preview-note, #feedback {
+      margin: 1rem 0;
+      color: #425757;
+    }
+
+    #preview-note {
+      padding: .55rem .8rem;
+      border-radius: .45rem;
+      background: #e3eee9;
+    }
+
+    #feedback.error { color: #a12725; }
+    #findings { display: grid; gap: .75rem; }
+    article h2 { margin: 0 0 .45rem; font-size: 1.1rem; }
+    article p { margin: .45rem 0; }
+
+    blockquote {
+      margin: .75rem 0;
+      padding-left: .85rem;
+      border-left: 3px solid #7cb1a2;
+      color: #334b49;
+    }
+
+    .source-links { display: flex; flex-wrap: wrap; gap: .5rem 1rem; }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Equity Research Assistant</h1>
+      <p>Ask about one or two SEC filings and inspect the cited evidence.</p>
+    </header>
+
+    <p id="preview-note" hidden>
+      Local preview. The prefilled question shows sample results.
+    </p>
+
+    <form id="research-form">
+      <fieldset>
+        <legend>Choose one or two filings</legend>
+        <div class="filings">
+          <label><input type="checkbox" name="filing" value="nvda-2026" checked> NVIDIA FY2026</label>
+          <label><input type="checkbox" name="filing" value="nvda-2025"> NVIDIA FY2025</label>
+          <label><input type="checkbox" name="filing" value="amd-2025" checked> AMD FY2025</label>
+          <label><input type="checkbox" name="filing" value="amd-2024"> AMD FY2024</label>
+        </div>
+      </fieldset>
+
+      <label class="field-label" for="question">Research question</label>
+      <textarea id="question" rows="3" maxlength="600" required></textarea>
+
+      <div id="access-field">
+        <label class="field-label" for="access-code">Reviewer access code</label>
+        <input id="access-code" type="password" autocomplete="off" required>
+      </div>
+
+      <button id="ask" type="submit">Ask</button>
+    </form>
+
+    <p id="feedback" role="status"></p>
+    <section id="findings" aria-label="Cited findings"></section>
+  </main>
+
+  <script>
+    "use strict";
+
+    const labels = {
+      "nvda-2026": "NVIDIA FY2026",
+      "nvda-2025": "NVIDIA FY2025",
+      "amd-2025": "AMD FY2025",
+      "amd-2024": "AMD FY2024",
+    };
+
+    const previewQuestion = "Which third-party wafer foundries do NVIDIA and AMD say they use?";
+
+    // Opening the file directly lets us test the interface with sample data.
+    // When Lambda serves the page over HTTPS, the form sends a real request.
+    const isPreview = window.location.protocol === "file:";
+    const previewAnswer = {
+      status: "answer",
+      missing_filing_ids: [],
+      claims: [
+        {
+          filing_id: "nvda-2026",
+          text: "NVIDIA names TSMC and Samsung as wafer foundries.",
+          quote: "We utilize foundries, such as Taiwan Semiconductor Manufacturing Company Limited, or TSMC, and Samsung Electronics Co., Ltd., or Samsung …",
+          chunk_ids: ["nvda-2026:item1:0035"],
+        },
+        {
+          filing_id: "amd-2025",
+          text: "AMD names TSMC, GlobalFoundries, UMC, and Samsung.",
+          quote: "… (TSMC) … and GLOBALFOUNDRIES Inc. (GF) … we utilize TSMC, United Microelectronics Corporation (UMC) and Samsung Electronics Co., Ltd. …",
+          chunk_ids: ["amd-2025:item1:0057", "amd-2025:item1:0058"],
+        },
+      ],
+      sources: [
+        {
+          chunk_id: "nvda-2026:item1:0035",
+          source_url: "https://www.sec.gov/Archives/edgar/data/1045810/000104581026000021/nvda-20260125.htm#i82ea215a7c1f4862b6518f1348ddc832_13",
+        },
+        {
+          chunk_id: "amd-2025:item1:0057",
+          source_url: "https://www.sec.gov/Archives/edgar/data/2488/000000248826000018/amd-20251227.htm#i597c59c6d5f1435f9e98177202b657fc_13",
+        },
+        {
+          chunk_id: "amd-2025:item1:0058",
+          source_url: "https://www.sec.gov/Archives/edgar/data/2488/000000248826000018/amd-20251227.htm#i597c59c6d5f1435f9e98177202b657fc_13",
+        },
+      ],
+    };
+
+    const form = document.querySelector("#research-form");
+    const question = document.querySelector("#question");
+    const accessCode = document.querySelector("#access-code");
+    const ask = document.querySelector("#ask");
+    const feedback = document.querySelector("#feedback");
+    const findings = document.querySelector("#findings");
+
+    if (isPreview) {
+      document.querySelector("#preview-note").hidden = false;
+      document.querySelector("#access-field").hidden = true;
+      accessCode.disabled = true;
+      question.value = previewQuestion;
+    }
+
+    function setFeedback(text, isError = false) {
+      feedback.textContent = text;
+      feedback.classList.toggle("error", isError);
+    }
+
+    function appendText(parent, tag, text) {
+      // Render model and filing text as plain text, never as HTML.
+      const element = document.createElement(tag);
+      element.textContent = text;
+      parent.append(element);
+    }
+
+    function renderAnswer(answer) {
+      if (answer.status === "insufficient") {
+        setFeedback("The selected filings did not provide enough evidence to answer.");
+        return;
+      }
+
+      const sourcesById = new Map(
+        answer.sources.map(source => [source.chunk_id, source])
+      );
+
+      for (const claim of answer.claims) {
+        const card = document.createElement("article");
+        appendText(card, "h2", labels[claim.filing_id] || claim.filing_id);
+        appendText(card, "p", claim.text);
+
+        // Extractive findings can already be the exact supporting quote.
+        if (claim.quote && claim.quote !== claim.text) {
+          appendText(card, "blockquote", claim.quote);
+        }
+
+        const links = document.createElement("div");
+        links.className = "source-links";
+        const seen = new Set();
+
+        for (const chunkId of claim.chunk_ids) {
+          const source = sourcesById.get(chunkId);
+          if (!source) continue;
+
+          const url = new URL(source.source_url);
+          if (url.protocol !== "https:" || url.hostname !== "www.sec.gov" || seen.has(url.href)) {
+            continue;
+          }
+
+          const link = document.createElement("a");
+          link.href = url.href;
+          link.textContent = "Open SEC source";
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+          links.append(link);
+          seen.add(url.href);
+        }
+
+        card.append(links);
+        findings.append(card);
+      }
+
+      if (answer.status === "partial") {
+        const missing = answer.missing_filing_ids.map(id => labels[id] || id);
+        setFeedback(`Evidence was insufficient for ${missing.join(", ")}.`);
+      }
+    }
+
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      findings.replaceChildren();
+      setFeedback("");
+
+      const selected = new FormData(form).getAll("filing");
+      if (selected.length < 1 || selected.length > 2) {
+        setFeedback("Choose one or two filings.", true);
+        return;
+      }
+
+      const text = question.value.trim();
+      if (!text) {
+        setFeedback("Enter a research question.", true);
+        question.focus();
+        return;
+      }
+
+      if (isPreview) {
+        if (
+          text !== previewQuestion ||
+          !selected.includes("nvda-2026") ||
+          !selected.includes("amd-2025")
+        ) {
+          setFeedback("For the preview, use the prefilled question and select NVIDIA FY2026 and AMD FY2025.", true);
+          return;
+        }
+        renderAnswer(previewAnswer);
+        return;
+      }
+
+      ask.disabled = true;
+      setFeedback("Searching the selected filings…");
+
+      try {
+        const response = await fetch("/ask", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Authorization": `Bearer ${accessCode.value.trim()}`,
+          },
+          body: JSON.stringify({ question: text, filing_ids: selected }),
+        });
+
+        const answer = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          throw new Error(answer.error || `Request failed (HTTP ${response.status}).`);
+        }
+
+        setFeedback("");
+        renderAnswer(answer);
+      } catch (error) {
+        setFeedback(error.message || "The request could not be completed.", true);
+      } finally {
+        ask.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>
