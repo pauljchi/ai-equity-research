@@ -28,6 +28,28 @@ The filing manifest records dates, accession numbers, and source URLs. [Filing m
 
 ## How it works
 
+```mermaid
+flowchart TD
+    subgraph Build["Build the filing index"]
+        SEC["SEC EDGAR<br/>Four NVIDIA and AMD 10-Ks"]
+        Ingest["Local Python<br/>Extract passages and embed them with MiniLM"]
+        Index["Private S3<br/>Passages, vectors, and manifest"]
+        SEC --> Ingest --> Index
+    end
+
+    Browser["Reviewer browser"] -->|"Question and access code"| Lambda["AWS Lambda<br/>Validate and route the request"]
+    Index -->|"Load the index"| Lambda
+
+    Lambda -->|"Most questions"| Retrieve["Rank passages for each selected filing"]
+    Retrieve --> Budget["Reserve one Bedrock call in S3"]
+    Budget --> Bedrock["Bedrock Nova Lite<br/>Draft findings and select evidence"]
+
+    Lambda -->|"NVIDIA-AMD foundry comparison"| Direct["Extract disclosures from saved passages"]
+
+    Bedrock --> Reply["Lambda returns findings, quotes, and SEC links"]
+    Direct --> Reply
+```
+
 - **Ingest.** Python and Beautiful Soup extract the two sections, split them into overlapping passages, and generate embeddings with a pinned MiniLM encoder running in ONNX Runtime. The index stores passage text, NumPy vectors, and a manifest. [Ingestion](ingest.py) · [Encoder](encoder.py)
 - **Retrieve.** The app ranks passages separately for each selected filing using embedding similarity and keyword matches. It retrieves three passages per filing and can add adjacent context before generation. [Retrieval](app.py)
 - **Answer.** Amazon Nova Lite on Bedrock selects excerpt IDs. The server resolves each ID to indexed text and an SEC link. The NVIDIA–AMD foundry demo uses a direct excerpt comparison. [Lambda handler](lambda_function.py)
