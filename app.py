@@ -91,6 +91,50 @@ def keyword_scores(question: str, passages: list[str]) -> np.ndarray:
     return scores
 
 
+def question_for_filing(question: str, filing: dict, chunks: list[dict]) -> str:
+    clauses = re.split(
+        r",\s+and\s+(?=(?:what|which|how|when|where|who|why)\b)",
+        question,
+        flags=re.IGNORECASE,
+    )
+    if len(clauses) != 2:
+        return question
+
+    issuers = {chunk["ticker"]: chunk["issuer"] for chunk in chunks}
+    issuer_patterns = {}
+    for ticker, issuer in issuers.items():
+        short_name = re.sub(
+            r",?\s+(?:corporation|corp|incorporated|inc|limited|ltd)\.?$",
+            "",
+            issuer,
+            flags=re.IGNORECASE,
+        )
+        aliases = "|".join(re.escape(name) for name in (issuer, short_name, ticker))
+        issuer_patterns[ticker] = rf"(?<!\w)(?:{aliases})(?!\w)"
+
+    by_ticker = {}
+    for clause in clauses:
+        matches = [
+            ticker for ticker, pattern in issuer_patterns.items()
+            if re.search(pattern, clause, re.IGNORECASE)
+        ]
+        if len(matches) != 1:
+            return question
+        by_ticker[matches[0]] = clause.strip()
+
+    ticker = filing["ticker"]
+    if len(by_ticker) != 2 or ticker not in by_ticker:
+        return question
+
+    clause = by_ticker[ticker]
+    # The selected filing already supplies the issuer and fiscal year.
+    # Trim a trailing attribution phrase to focus the search on the topic.
+    attribution = (
+        rf"\s+(?:does|did)\s+{issuer_patterns[ticker]}\s+"
+        rf"(?:name|identify|list|report)(?:\s+in\s+FY\s*{filing['fiscal_year']})?\s*\??$"
+    )
+    return re.sub(attribution, "", clause, flags=re.IGNORECASE).strip() or clause
+
 def retrieve(
     question: str,
     filing_id: str,
@@ -106,11 +150,12 @@ def retrieve(
     if not rows:
         raise ValueError(f"The index has no passages for {filing_id}.")
 
-    query_vector = encoder.encode([question])[0]
+    search_question = question_for_filing(question, chunks[rows[0]], chunks)
+    query_vector = encoder.encode([search_question])[0]
     dense_scores = vectors[rows] @ query_vector
     passages = [chunks[row]["text"] for row in rows]
 
-    exact_scores = keyword_scores(question, passages)
+    exact_scores = keyword_scores(search_question, passages)
     scores = dense_scores + 0.35 * exact_scores
     ranked = np.argsort(-scores, kind="stable")[:TOP_K]
 

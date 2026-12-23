@@ -9,7 +9,7 @@ I asked which companies NVIDIA and AMD name as manufacturers of their semiconduc
 - **NVIDIA** names TSMC and Samsung. [NVIDIA FY2026 filing](https://www.sec.gov/Archives/edgar/data/1045810/000104581026000021/nvda-20260125.htm#i82ea215a7c1f4862b6518f1348ddc832_13)
 - **AMD** names TSMC, GlobalFoundries, UMC, and Samsung. [AMD FY2025 filing](https://www.sec.gov/Archives/edgar/data/2488/000000248826000018/amd-20251227.htm#i597c59c6d5f1435f9e98177202b657fc_13)
 
-[Open the live demo](https://oqhwdz6glhuntainnxysdpnlj40hgyob.lambda-url.us-east-1.on.aws/) · [See how I evaluated it](#v10-evaluation)
+[Open the live demo](https://oqhwdz6glhuntainnxysdpnlj40hgyob.lambda-url.us-east-1.on.aws/) · [See how I evaluated it](#v11-regression-results)
 
 **Please request a reviewer code to try the live app.**
 
@@ -53,7 +53,7 @@ flowchart TD
 - **Ingest.** Python and Beautiful Soup extract the two sections, split them into overlapping passages, and generate embeddings with a pinned MiniLM encoder running in ONNX Runtime. The index stores passage text, NumPy vectors, and a manifest. [Ingestion](ingest.py) · [Encoder](encoder.py)
 - **Retrieve.** The app ranks passages separately for each selected filing using embedding similarity and keyword matches. It retrieves three passages per filing and can add adjacent context before generation. [Retrieval](app.py)
 - **Answer.** Amazon Nova Lite on Bedrock selects excerpt IDs. The server resolves each ID to indexed text and an SEC link. The NVIDIA–AMD foundry demo uses a direct excerpt comparison. [Lambda handler](lambda_function.py)
-- **Serve.** An AWS Lambda container serves the single-page reviewer interface and the `/ask` endpoint. A private S3 bucket stores the index and an atomic counter that caps Bedrock at 25 reservations between manual resets. The reviewer code gates `/ask`. [Reviewer page](index.html) · [Container](Dockerfile)
+- **Serve.** An AWS Lambda container serves the reviewer page and the `/ask` endpoint. A private S3 bucket stores the filing index and a shared counter that allows up to 100 Bedrock calls between manual resets. Reviewers enter an access code to submit questions. [Reviewer page](index.html) · [Container](Dockerfile)
 
 ## Run locally
 
@@ -83,6 +83,24 @@ $env:SEC_CONTACT_EMAIL = 'you@example.com'
 ```
 
 Look for a passage naming TSMC and Samsung and its SEC link. The terminal command runs retrieval locally. Opening `index.html` directly gives a preview with sample data.
+
+## V1.1 regression results
+
+V1.1 expands the evaluation to 30 questions: 18 for development and 12 for the holdout run. The first live V1.1 run matched 7 of 12 expected response statuses. After using those results to debug the app, I reran the same 12 questions on AWS. The results below measure regression performance on those questions. [V1.1 questions](eval/questions_v1_1.jsonl) · [Evaluation runner](eval/run_dev.py)
+
+| Metric | Result |
+| --- | ---: |
+| Hosted response status matched the expected status | **12/12 questions** |
+| Labeled evidence found in the local top three | **12/12 filing checks** |
+| Returned claims with matching citation IDs and links | **12/12 claims** |
+
+The app answered eight questions with supporting quotes and returned `insufficient` for the other four. Those four asked for a per-GPU price, subscription revenue, a shipment count, or a top buyer that the retrieved passages did not establish. Retrieval is scored per filing when a question has labeled evidence.
+
+To rerun the live evaluation from the repository root, enter the reviewer URL and access code when prompted.
+
+```powershell
+.\.venv\Scripts\python.exe -B -m eval.run_dev --dataset v1.1 --split holdout --live
+```
 
 ## V1.0 evaluation
 
@@ -118,4 +136,4 @@ Add `--live` to run the same four questions against the hosted reviewer endpoint
 
 ## Limitations
 
-Coverage is limited to the four filings and two sections listed above. A valid citation can still accompany a claim that goes beyond its quote. The holdout shows two concrete cases where the app needs better cross-filing attribution or abstention.
+Coverage is limited to Item 1 and Item 1A of the four filings listed above. Citation checks verify that each claim points to a real passage. Quote support still needs review, and the evidence checks can miss facts phrased differently from the patterns they recognize.

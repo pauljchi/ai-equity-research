@@ -22,17 +22,23 @@ def show_retrieval(case, chunks, vectors, encoder, by_id):
         return 0, 0
 
     hits = 0
+    filing_checks = 0
     for filing_id in case["filing_ids"]:
         expected = {
             chunk_id for chunk_id in gold
             if by_id[chunk_id]["filing_id"] == filing_id
         }
+        if not expected:
+            print(f"  Top 3 {filing_id}: skipped (no labeled evidence)")
+            continue
+
+        filing_checks += 1
         ranked = retrieve(case["question"], filing_id, chunks, vectors, encoder)
         ranked_ids = [chunk["chunk_id"] for chunk, _ in ranked]
         hit = bool(expected.intersection(ranked_ids))
         hits += hit
         print(f"  Top 3 {filing_id}: {'hit' if hit else 'miss'} | {', '.join(ranked_ids)}")
-    return hits, len(case["filing_ids"])
+    return hits, filing_checks
 
 
 def show_claims(answer, selected, by_id):
@@ -58,15 +64,34 @@ def show_claims(answer, selected, by_id):
 
     return valid, len(claims)
 
+def matches_expected_status(case, answer, by_id):
+    expected = case["expected_status"]
+    if answer.get("status") != expected:
+        return False
+    if expected == "insufficient":
+        return answer.get("claims") == [] and answer.get("sources") == []
+    if expected != "partial":
+        return True
+
+    expected_answered = {
+        by_id[chunk_id]["filing_id"] for chunk_id in case["evidence_chunk_ids"]
+    }
+    expected_missing = set(case["filing_ids"]) - expected_answered
+    actual_answered = {
+        claim["filing_id"] for claim in answer.get("claims", [])
+    }
+    actual_missing = set(answer.get("missing_filing_ids", []))
+    return actual_answered == expected_answered and actual_missing == expected_missing
 
 def main():
-    parser = argparse.ArgumentParser(description="Run a V1.0 evaluation split.")
-    parser.add_argument(
-        "--split",
-        choices=("dev", "holdout"),
-        default="dev",
-        help="Choose which labeled questions to run.",
-    )
+    datasets = {
+        "v1.0": ("questions.jsonl", {"dev": 8, "holdout": 4}),
+        "v1.1": ("questions_v1_1.jsonl", {"dev": 18, "holdout": 12}),
+    }
+
+    parser = argparse.ArgumentParser(description="Run a filing QA evaluation.")
+    parser.add_argument("--dataset", choices=tuple(datasets), default="v1.0")
+    parser.add_argument("--split", choices=("dev", "holdout"), default="dev")
     parser.add_argument(
         "--live",
         action="store_true",
@@ -74,16 +99,17 @@ def main():
     )
     args = parser.parse_args()
 
-    question_file = Path(__file__).with_name("questions.jsonl")
+    filename, counts = datasets[args.dataset]
+    question_file = Path(__file__).with_name(filename)
     lines = question_file.read_text(encoding="utf-8-sig").splitlines()
     cases = [json.loads(line) for line in lines if line.strip()]
     cases = [case for case in cases if case["split"] == args.split]
 
-    expected_count = {"dev": 8, "holdout": 4}[args.split]
+    expected_count = counts[args.split]
     if len(cases) != expected_count:
-        parser.error(f"Expected {expected_count} {args.split} questions in questions.jsonl.")
+        parser.error(f"Expected {expected_count} {args.split} questions in {filename}.")
 
-    print(f"Running {len(cases)} {args.split} questions.")
+    print(f"Running {len(cases)} {args.split} questions from {args.dataset}.")
 
     if args.live:
         url = urlsplit(input("Reviewer URL: ").strip())
@@ -146,9 +172,7 @@ def main():
             answer = response.json()
             expected = case["expected_status"]
             actual = answer.get("status")
-            correct = actual == expected
-            if expected == "insufficient":
-                correct = correct and answer.get("claims") == [] and answer.get("sources") == []
+            correct = matches_expected_status(case, answer, by_id)
             status_matches += correct
 
             verdict = "match" if correct else "review"
