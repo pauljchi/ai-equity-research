@@ -9,16 +9,12 @@ import requests
 
 from app import find_local_index, load_index, retrieve
 from encoder import TextEncoder
-from lambda_function import foundry_comparison
 
 
 def show_retrieval(case, chunks, vectors, encoder, by_id):
     gold = case["evidence_chunk_ids"]
     if not gold:
         print("  Top 3: skipped (no labeled evidence)")
-        return 0, 0
-    if foundry_comparison(case["question"], case["filing_ids"], chunks) is not None:
-        print("  Top 3: skipped (the app uses filing excerpts directly)")
         return 0, 0
 
     hits = 0

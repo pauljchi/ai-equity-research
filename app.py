@@ -12,6 +12,7 @@ from encoder import MODEL_REVISION, VECTOR_SIZE, TextEncoder
 
 INDEX_ROOT = Path(__file__).resolve().parent / "data" / "index"
 TOP_K = 3
+RERANK_K = 16
 
 
 def find_local_index(filing_ids: str | list[str]) -> Path:
@@ -91,50 +92,6 @@ def keyword_scores(question: str, passages: list[str]) -> np.ndarray:
     return scores
 
 
-def question_for_filing(question: str, filing: dict, chunks: list[dict]) -> str:
-    clauses = re.split(
-        r",\s+and\s+(?=(?:what|which|how|when|where|who|why)\b)",
-        question,
-        flags=re.IGNORECASE,
-    )
-    if len(clauses) != 2:
-        return question
-
-    issuers = {chunk["ticker"]: chunk["issuer"] for chunk in chunks}
-    issuer_patterns = {}
-    for ticker, issuer in issuers.items():
-        short_name = re.sub(
-            r",?\s+(?:corporation|corp|incorporated|inc|limited|ltd)\.?$",
-            "",
-            issuer,
-            flags=re.IGNORECASE,
-        )
-        aliases = "|".join(re.escape(name) for name in (issuer, short_name, ticker))
-        issuer_patterns[ticker] = rf"(?<!\w)(?:{aliases})(?!\w)"
-
-    by_ticker = {}
-    for clause in clauses:
-        matches = [
-            ticker for ticker, pattern in issuer_patterns.items()
-            if re.search(pattern, clause, re.IGNORECASE)
-        ]
-        if len(matches) != 1:
-            return question
-        by_ticker[matches[0]] = clause.strip()
-
-    ticker = filing["ticker"]
-    if len(by_ticker) != 2 or ticker not in by_ticker:
-        return question
-
-    clause = by_ticker[ticker]
-    # The selected filing already supplies the issuer and fiscal year.
-    # Trim a trailing attribution phrase to focus the search on the topic.
-    attribution = (
-        rf"\s+(?:does|did)\s+{issuer_patterns[ticker]}\s+"
-        rf"(?:name|identify|list|report)(?:\s+in\s+FY\s*{filing['fiscal_year']})?\s*\??$"
-    )
-    return re.sub(attribution, "", clause, flags=re.IGNORECASE).strip() or clause
-
 def retrieve(
     question: str,
     filing_id: str,
@@ -150,25 +107,51 @@ def retrieve(
     if not rows:
         raise ValueError(f"The index has no passages for {filing_id}.")
 
-    search_question = question_for_filing(question, chunks[rows[0]], chunks)
-    query_vector = encoder.encode([search_question])[0]
+# Use the full question for embedding similarity and keyword matching.
+    query_vector = encoder.encode([question])[0]
     dense_scores = vectors[rows] @ query_vector
     passages = [chunks[row]["text"] for row in rows]
 
-    exact_scores = keyword_scores(search_question, passages)
+    exact_scores = keyword_scores(question, passages)
     scores = dense_scores + 0.35 * exact_scores
-    ranked = np.argsort(-scores, kind="stable")[:TOP_K]
+    candidates = np.argsort(-scores, kind="stable")[:RERANK_K].tolist()
 
-    # Give the strongest exact-word match the last slot if the combined
-    # ranking would otherwise leave it out.
     best_keyword = max(
         range(len(passages)),
         key=lambda position: (exact_scores[position], dense_scores[position]),
     )
-    if exact_scores[best_keyword] > 0 and best_keyword not in ranked:
-        ranked[-1] = best_keyword
+    if exact_scores[best_keyword] > 0 and best_keyword not in candidates:
+        candidates.append(best_keyword)
 
-    return [(chunks[rows[position]], float(scores[position])) for position in ranked]
+    # A direct answer can be in one sentence of a mixed passage.
+    sentences = []
+    first_sentence = []
+    for position in candidates:
+        passage = " ".join(passages[position].split())
+        parts = re.split(r"(?<=[.!?])\s+(?=[A-Z])", passage)
+        first_sentence.append(len(sentences))
+        sentences.extend([part for part in parts if len(part.split()) >= 4] or [passage])
+
+    sentence_scores = np.concatenate([
+        encoder.encode(sentences[start:start + 32]) @ query_vector
+        for start in range(0, len(sentences), 32)
+    ])
+    best_sentence_scores = np.maximum.reduceat(sentence_scores, first_sentence)
+    reranked_scores = (scores[candidates] + best_sentence_scores) / 2
+    ranked = np.argsort(-reranked_scores, kind="stable")[:TOP_K]
+
+    # Keep the strongest exact-word match available to the answer stage.
+    if exact_scores[best_keyword] > 0:
+        keyword_position = candidates.index(best_keyword)
+        if keyword_position not in ranked:
+            ranked[-1] = keyword_position
+
+    return [
+        (chunks[rows[candidates[position]]], float(reranked_scores[position]))
+        for position in ranked
+    ]
+
+
 
 
 def add_following_context(

@@ -4,12 +4,12 @@ Ask questions about NVIDIA and AMD’s annual reports and get answers with suppo
 
 ## Example result
 
-I asked which companies NVIDIA and AMD name as manufacturers of their semiconductor wafers. The app found these disclosures:
+In a local test of the unified RAG pipeline, I asked which Instinct GPUs AMD says its large customers and equipment manufacturers deployed in FY2024 and FY2025.
 
-- **NVIDIA** names TSMC and Samsung. [NVIDIA FY2026 filing](https://www.sec.gov/Archives/edgar/data/1045810/000104581026000021/nvda-20260125.htm#i82ea215a7c1f4862b6518f1348ddc832_13)
-- **AMD** names TSMC, GlobalFoundries, UMC, and Samsung. [AMD FY2025 filing](https://www.sec.gov/Archives/edgar/data/2488/000000248826000018/amd-20251227.htm#i597c59c6d5f1435f9e98177202b657fc_13)
+- **FY2024.** Customers deployed **AMD Instinct MI300X** GPUs. [AMD FY2024 10-K](https://www.sec.gov/Archives/edgar/data/2488/000000248825000012/amd-20241228.htm#i28398ba5d4ad4cb2864e07e4242b140b_13)
+- **FY2025.** Customers deployed **AMD Instinct MI350X Series** GPUs. [AMD FY2025 10-K](https://www.sec.gov/Archives/edgar/data/2488/000000248826000018/amd-20251227.htm#i597c59c6d5f1435f9e98177202b657fc_13)
 
-[Open the live demo](https://oqhwdz6glhuntainnxysdpnlj40hgyob.lambda-url.us-east-1.on.aws/) · [See how I evaluated it](#v11-regression-results)
+[Open the live demo](https://oqhwdz6glhuntainnxysdpnlj40hgyob.lambda-url.us-east-1.on.aws/) · [See how I evaluated it](#unified-rag-evaluation)
 
 **Please request a reviewer code to try the live app.**
 
@@ -32,27 +32,25 @@ The filing manifest records dates, accession numbers, and source URLs. [Filing m
 flowchart TD
     subgraph Build["Build the filing index"]
         SEC["SEC EDGAR<br/>Four NVIDIA and AMD 10-Ks"]
-        Ingest["Local Python<br/>Extract passages and embed them with MiniLM"]
+        Ingest["Local Python<br/>Split filings into passages and embed them with MiniLM"]
         Index["Private S3<br/>Passages, vectors, and manifest"]
         SEC --> Ingest --> Index
     end
 
-    Browser["Reviewer browser"] -->|"Question and access code"| Lambda["AWS Lambda<br/>Validate and route the request"]
+    Browser["Reviewer browser"] -->|"Question and access code"| Lambda["AWS Lambda<br/>Validate the request"]
     Index -->|"Load the index"| Lambda
 
-    Lambda -->|"Most questions"| Retrieve["Rank passages for each selected filing"]
-    Retrieve --> Budget["Reserve one Bedrock call in S3"]
-    Budget --> Bedrock["Bedrock Nova Lite<br/>Draft findings and select evidence"]
-
-    Lambda -->|"NVIDIA-AMD foundry comparison"| Direct["Extract disclosures from saved passages"]
-
-    Bedrock --> Reply["Lambda returns findings, quotes, and SEC links"]
-    Direct --> Reply
+    Lambda --> Retrieve["Rank passages per filing<br/>Hybrid search, then sentence reranking"]
+    Retrieve --> Draft["Bedrock Nova Lite<br/>Draft findings and select excerpts"]
+    Draft --> Cite["Lambda validates excerpt IDs<br/>and retrieves the original quotes"]
+    Cite -->|"Cited findings"| Verify["Bedrock Nova Lite<br/>Check quote support and relevance"]
+    Cite -->|"Empty draft"| Reply["Return answer, partial, or insufficient<br/>with quotes and SEC links for retained findings"]
+    Verify --> Reply
 ```
 
 - **Ingest.** Python and Beautiful Soup extract the two sections, split them into overlapping passages, and generate embeddings with a pinned MiniLM encoder running in ONNX Runtime. The index stores passage text, NumPy vectors, and a manifest. [Ingestion](ingest.py) · [Encoder](encoder.py)
-- **Retrieve.** The app ranks passages separately for each selected filing using embedding similarity and keyword matches. It retrieves three passages per filing and can add adjacent context before generation. [Retrieval](app.py)
-- **Answer.** Amazon Nova Lite on Bedrock selects excerpt IDs. The server resolves each ID to indexed text and an SEC link. The NVIDIA–AMD foundry demo uses a direct excerpt comparison. [Lambda handler](lambda_function.py)
+- **Retrieve.** The app ranks passages separately for each selected filing using the full question, embedding similarity, and keyword matching. It reranks the shortlist using the strongest sentence match, keeps three passages per filing, and adds adjacent context where available. [Retrieval](app.py)
+- **Answer.** Amazon Nova Lite drafts findings and selects excerpt IDs. Lambda checks the IDs and retrieves the exact quotes. A second Bedrock call reviews any drafted findings for quote support and relevance to the question. If no finding survives, the app returns `insufficient`. [Lambda handler](lambda_function.py)
 - **Serve.** An AWS Lambda container serves the reviewer page and the `/ask` endpoint. A private S3 bucket stores the filing index and a shared counter that allows up to 100 Bedrock calls between manual resets. Reviewers enter an access code to submit questions. [Reviewer page](index.html) · [Container](Dockerfile)
 
 ## Run locally
@@ -83,6 +81,21 @@ $env:SEC_CONTACT_EMAIL = 'you@example.com'
 ```
 
 Look for a passage naming TSMC and Samsung and its SEC link. The terminal command runs retrieval locally. Opening `index.html` directly gives a preview with sample data.
+
+## Unified RAG evaluation
+
+I reran the same 30 labeled V1.1 questions against the local Lambda handler and filing index with real Amazon Bedrock. After deployment, I ran three smoke tests through the live reviewer page. [Labeled questions](eval/questions_v1_1.jsonl)
+
+| Check | Result |
+| --- | --- |
+| Expected response status, local | **26/30** (15/18 development, 11/12 holdout) |
+| Labeled evidence in the local top three | **26/30 filing checks** |
+| Returned claims with matching citation IDs and links, local | **32/32** |
+| Live AWS smoke tests | **3/3** |
+
+The live tests covered a cited GPU comparison across two AMD filings (H10), a partial answer naming NVIDIA's memory suppliers (D16), and an abstention on an unsupported per-GPU price (H13).
+
+The status score measures whether the app returned the expected `answer`, `partial`, or `insufficient` response. Quote review caught issues the score missed. For example, D15 described AMD's FY2024 agreement to acquire ZT Systems as a completed acquisition, although the quote only supported the agreement.
 
 ## V1.1 regression results
 
