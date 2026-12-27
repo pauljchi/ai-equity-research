@@ -1,10 +1,14 @@
 # AI Equity Research Assistant
 
-Ask questions about NVIDIA and AMD’s annual reports and get answers with supporting quotes and links to the original SEC filings. Compare disclosures across companies or fiscal years, or see where the available evidence falls short.
+Search NVIDIA and AMD’s annual reports and compare what the companies disclosed across fiscal years. Each finding includes a supporting quote and a link to the original SEC filing.
 
-[Open the live demo](https://oqhwdz6glhuntainnxysdpnlj40hgyob.lambda-url.us-east-1.on.aws/) · [View evaluation results](#evaluation)
+[View the screenshot demo](demo.md) · [View evaluation results](#evaluation)
 
-Request a reviewer code to submit questions in the live demo.
+## Motivation
+
+My experience as an equity research analyst shaped this project. When comparing annual reports, I often need to find the few lines that answer a question and read them in context. I built this tool to make that search faster and keep the source attached to each finding.
+
+A good use for the tool is to compare what a company reported across years, look up named products or manufacturing partners, or see which risks a company disclosed. It also shows when the available passages don’t establish a specific fact. 
 
 ## Example
 
@@ -101,12 +105,6 @@ $env:SEC_CONTACT_EMAIL = 'you@example.com'
 ```
 
 Look for a passage naming TSMC and Samsung with a link to NVIDIA’s filing. This command prints the retrieved passages and runs without Bedrock. To preview the reviewer interface with sample data, open `index.html` in a browser.
-
-To rerun the 12 live questions, enter the reviewer URL and access code when prompted.
-
-```powershell
-.\.venv\Scripts\python.exe -B -m eval.run_dev --dataset v1.1 --split holdout --live
-```
 
 ## Limitations
 
