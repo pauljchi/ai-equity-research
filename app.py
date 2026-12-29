@@ -91,6 +91,141 @@ def keyword_scores(question: str, passages: list[str]) -> np.ndarray:
 
     return scores
 
+def filing_search_query(question: str, filing_id: str, chunks: list[dict]) -> str:
+    # Split where a new question starts. Shared comparisons stay together.
+    parts = re.split(
+        r"(?:\s*[;?]\s*(?:and\s+)?|,?\s+and\s+)(?=(?:what|which|who|when|where|why|how)\b)",
+        question,
+        flags=re.IGNORECASE,
+    )
+
+    filings = {chunk["filing_id"]: chunk for chunk in chunks}
+    filing = filings[filing_id]
+    aliases_by_issuer = {}
+
+    for metadata in filings.values():
+        issuer = metadata.get("issuer", "").strip()
+        if not issuer:
+            continue
+        short_name = re.sub(
+            r"[\s,]+(?:incorporated|inc|corporation|corp|limited|ltd)\.?$",
+            "",
+            issuer,
+            flags=re.IGNORECASE,
+        )
+        ticker = metadata.get("ticker", "").strip()
+        aliases_by_issuer.setdefault(issuer.casefold(), set()).update(
+            name for name in (issuer, short_name, ticker) if name
+        )
+
+    issuer_patterns = {
+        issuer: r"(?<!\w)(?:" + "|".join(
+            re.escape(alias) for alias in sorted(aliases, key=lambda name: (-len(name), name))
+        ) + r")(?!\w)"
+        for issuer, aliases in aliases_by_issuer.items()
+    }
+
+    target_issuer = filing.get("issuer", "").strip().casefold()
+    target_year = str(filing.get("fiscal_year", ""))
+
+    if len(parts) == 1:
+        # The search already runs inside one filing. For a short shared
+        # list question, use the topic as the search query.
+        if len(issuer_patterns) < 2:
+            return question
+
+        alias = "(?:" + "|".join(issuer_patterns.values()) + ")"
+        match = re.fullmatch(
+            rf"\s*(?P<topic>(?:what|which)\s+.+?)\s+(?:do|did)\s+"
+            rf"(?P<issuers>{alias}\s+and\s+{alias})\s+"
+            r"(?:name|list|identify|report|disclose|"
+            r"(?:say|report|disclose)\s+they\s+(?:use|name|list|identify|report|disclose))"
+            r"\s*\??\s*",
+            parts[0],
+            flags=re.IGNORECASE,
+        )
+        if match:
+            issuers = {
+                issuer for issuer, pattern in issuer_patterns.items()
+                if re.search(pattern, match["issuers"], re.IGNORECASE)
+            }
+            if len(issuers) == 2 and target_issuer in issuers:
+                return f"{match['topic']}?"
+        return question
+
+    fiscal_year = r"(?:FY\s*|fiscal\s+year\s+)(20\d{2})"
+    previous_issuer = None
+    previous_topic = ""
+    scoped = []
+
+    for part in parts:
+        issuers = [
+            issuer for issuer, pattern in issuer_patterns.items()
+            if re.search(pattern, part, re.IGNORECASE)
+        ]
+        years = set(re.findall(rf"\b{fiscal_year}\b", part, re.IGNORECASE))
+        if len(issuers) > 1 or len(years) > 1:
+            return question
+
+        # Resolve a subject pronoun using the preceding issuer and an
+        # explicit year in this clause.
+        inherited = not issuers
+        if inherited:
+            if not previous_issuer or not years or not re.match(
+                r"^(?:what|which|who|when|where|why|how)\s+"
+                r"(?:did|does|do|is|are|was|were|has|have|had|will)\s+(?:it|they)\b",
+                part,
+                re.IGNORECASE,
+            ):
+                return question
+            issuer = previous_issuer
+            subject = r"\b(?:it|they)\b"
+        else:
+            issuer = issuers[0]
+            subject = issuer_patterns[issuer]
+
+        # Remove reporting language and the trailing filing-year cue
+        # from the text used for search.
+        search = part.strip(" ,;?")
+        search = re.sub(
+            rf"\s+\b(?:did|does|do)\s+{subject}\s+"
+            r"(?:say|report|state|disclose|describe|mention|name|note|identify)\b",
+            "",
+            search,
+            count=1,
+            flags=re.IGNORECASE,
+        )
+        search = re.sub(
+            rf"\s+in\s+(?:its\s+|their\s+)?{fiscal_year}\b(?:\s+(?:filings?|10-Ks?))?$",
+            "",
+            search,
+            flags=re.IGNORECASE,
+        ).strip()
+        if len(search.split()) < 2:
+            return question
+
+        # A pronoun can omit the topic as well as the issuer.
+        query = f"{previous_topic}? {search}?" if inherited else f"{search}?"
+        scoped.append((issuer, next(iter(years), None), query))
+        previous_issuer = issuer
+        previous_topic = search
+
+    # Keep the full question if a clause leaves the year ambiguous
+    # alongside another clause that names a year for the same issuer.
+    for issuer, year, _ in scoped:
+        if year is None and any(
+            other_issuer == issuer and other_year is not None
+            for other_issuer, other_year, _ in scoped
+        ):
+            return question
+
+    selected = [
+        query for issuer, year, query in scoped
+        if issuer == target_issuer and (year is None or year == target_year)
+    ]
+    if not selected or len(selected) == len(parts):
+        return question
+    return " ".join(selected)
 
 def retrieve(
     question: str,
@@ -107,12 +242,13 @@ def retrieve(
     if not rows:
         raise ValueError(f"The index has no passages for {filing_id}.")
 
-# Use the full question for embedding similarity and keyword matching.
-    query_vector = encoder.encode([question])[0]
+    # Use the filing-specific wording for both ranking signals.
+    search_query = filing_search_query(question, filing_id, chunks)
+    query_vector = encoder.encode([search_query])[0]
     dense_scores = vectors[rows] @ query_vector
     passages = [chunks[row]["text"] for row in rows]
 
-    exact_scores = keyword_scores(question, passages)
+    exact_scores = keyword_scores(search_query, passages)
     scores = dense_scores + 0.35 * exact_scores
     candidates = np.argsort(-scores, kind="stable")[:RERANK_K].tolist()
 
@@ -158,27 +294,28 @@ def add_following_context(
     ranked: list[tuple[dict, float]],
     chunks: list[dict],
 ) -> list[tuple[dict, float | None]]:
-    # Consecutive rows are overlapping windows within a filing section.
+    # MD&A comparisons can begin in the passage before a ranked window.
     row_by_id = {chunk["chunk_id"]: row for row, chunk in enumerate(chunks)}
     included = {chunk["chunk_id"] for chunk, _ in ranked}
     evidence = []
 
     for chunk, score in ranked:
-        evidence.append((chunk, score))
-        next_row = row_by_id[chunk["chunk_id"]] + 1
-        if next_row >= len(chunks):
-            continue
+        row = row_by_id[chunk["chunk_id"]]
+        start = row - 1 if chunk["item"] == "Item 7" else row
+        for context_row in range(max(0, start), min(row + 2, len(chunks))):
+            if context_row == row:
+                evidence.append((chunk, score))
+                continue
 
-        neighbor = chunks[next_row]
-        neighbor_id = neighbor["chunk_id"]
-        if (
-            neighbor["filing_id"] == chunk["filing_id"]
-            and neighbor["item"] == chunk["item"]
-            and neighbor_id not in included
-        ):
-            # The neighbor adds context. It has no ranking score of its own.
-            evidence.append((neighbor, None))
-            included.add(neighbor_id)
+            neighbor = chunks[context_row]
+            neighbor_id = neighbor["chunk_id"]
+            if (
+                neighbor["filing_id"] == chunk["filing_id"]
+                and neighbor["item"] == chunk["item"]
+                and neighbor_id not in included
+            ):
+                evidence.append((neighbor, None))
+                included.add(neighbor_id)
 
     return evidence
 

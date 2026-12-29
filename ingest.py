@@ -76,6 +76,45 @@ def read_item_text(start, end, item):
 
     return " ".join(parts)
 
+def read_mda_text(start, end):
+    # Group text by its HTML block so standalone headings keep their own lines.
+    blocks = []
+    previous_block = None
+
+    for node in start.next_elements:
+        if node is end:
+            break
+        if not isinstance(node, NavigableString) or isinstance(node, Comment):
+            continue
+
+        text = " ".join(node.split())
+        if not text or node.find_parent("table") is not None:
+            continue
+
+        block = node.find_parent(
+            ["div", "p", "li", "h1", "h2", "h3", "h4", "h5", "h6"]
+        )
+        if not blocks or block is not previous_block:
+            blocks.append((block, []))
+            previous_block = block
+        blocks[-1][1].append(text)
+    else:
+        raise ValueError("Could not find the end of Item 7.")
+
+    paragraphs = []
+    for block, parts in blocks:
+        text = " ".join(parts)
+        style = block.get("style", "").replace(" ", "").lower() if block is not None else ""
+        if text.replace(" ", "").casefold() == "tableofcontents":
+            continue
+        if text.isdecimal() and "text-align:center" in style:
+            continue
+        paragraphs.append(text)
+
+    if not paragraphs:
+        raise ValueError("Item 7 contained no extractable prose.")
+
+    return "\n\n".join(paragraphs)
 
 def extract_items(html):
     # These are inline XBRL filings. We use the HTML parser because we
@@ -97,12 +136,14 @@ def extract_items(html):
     business, business_fragment = find_item_anchor(soup, "Item 1")
     risks, risks_fragment = find_item_anchor(soup, "Item 1A")
     next_item, _ = find_item_anchor(soup, "Item 1B")
+    mda, mda_fragment = find_item_anchor(soup, "Item 7")
+    market_risk, _ = find_item_anchor(soup, "Item 7A")
 
-    # Each tuple carries a display label, an ID component, a link fragment,
-    # and the section text. Item 1B marks the end of Risk Factors.
+    # Each tuple holds the section label, chunk ID component, SEC link, and text.
     return [
         ("Item 1", "item1", business_fragment, read_item_text(business, risks, "Item 1")),
         ("Item 1A", "item1a", risks_fragment, read_item_text(risks, next_item, "Item 1A")),
+        ("Item 7", "item7", mda_fragment, read_mda_text(mda, market_risk)),
     ]
 
 

@@ -21,7 +21,7 @@ A good use for the tool is to compare what a company reported across years, look
 
 ## Filing coverage
 
-The search index contains **871 passages** from Item 1 (Business) and Item 1A (Risk Factors) of four annual reports.
+The search index contains **1,047 passages** from four NVIDIA and AMD annual reports. It covers Item 1 (Business), Item 1A (Risk Factors), and Item 7 (Management’s Discussion and Analysis, or MD&A). The **176 MD&A passages** include prose and subsection headings. Tables are excluded.
 
 | Company | Fiscal year | SEC filing |
 | --- | --- | --- |
@@ -55,27 +55,27 @@ flowchart TD
     Verify --> Reply
 ```
 
-- **Index the filings.** Python and Beautiful Soup extract the two sections and split the text into overlapping passages. A MiniLM encoder running in ONNX Runtime converts each passage to a vector. [Ingestion](ingest.py) · [Encoder](encoder.py)
+- **Index the filings.** Python and Beautiful Soup extract text from Business, Risk Factors, and MD&A and split it into overlapping passages. A MiniLM encoder running in ONNX Runtime converts each passage to a vector. [Ingestion](ingest.py) · [Encoder](encoder.py)
 - **Find relevant passages.** The app searches each selected filing using both embedding similarity and keyword matches. It reranks the shortlist by how closely the best sentence in each passage matches the question, keeps three passages per filing, and adds nearby context where available. [Retrieval](app.py)
-- **Draft and check the answer.** Amazon Nova Lite drafts findings and selects excerpts. Lambda resolves those selections to the original filing quotes. A separate Bedrock call checks whether each quote supports its finding and whether the finding addresses the question. If the app finds support in only one of two selected filings, it can return a partial answer. [Lambda handler](lambda_function.py)
+- **Draft and check the answer.** Amazon Nova Lite drafts findings and selects excerpts. The app checks whether each displayed quote supports its finding and whether the finding answers the question. If a citation fails verification, the app can make one revision pass using excerpts from the same filing, then verify the revised findings. It returns a partial answer when only some selected filings support an answer. [Lambda handler](lambda_function.py)
 - **Serve the app.** Docker packages the application for AWS Lambda. A private S3 bucket holds the filing index and a counter that caps the demo at 100 Bedrock calls between manual resets. [Reviewer page](index.html) · [Dockerfile](Dockerfile)
 
 ## Evaluation
 
-I tested V1.2.0 on 30 labeled questions using the local app with Amazon Bedrock. I also ran the 12 holdout questions against the deployed AWS app.
+I ran the 30-question regression suite and eight new MD&A questions locally with Amazon Bedrock. After deployment, I ran three smoke tests against AWS Lambda using the expanded index in S3.
 
-| Check | Result |
-| --- | --- |
-| Local answers, partial answers, and abstentions | The app returned the expected outcome on **26 of 30 questions**. |
-| Local retrieval | A labeled passage appeared in the top three in **26 of 30 filing checks**. |
-| Local citations | All **32 returned findings** had matching passage IDs and SEC links. |
-| Live AWS evaluation | The app answered or abstained as expected on **11 of 12 questions**. |
+| Check | Regression suite | MD&A suite |
+| --- | ---: | ---: |
+| Expected answer status and filing coverage | 30/30 | 8/8 |
+| Labeled passage ranked in the top three, per filing check | 28/30 | 6/8 |
+| Returned findings with quotes and SEC links that matched the index | 34/34 | 12/12 |
+| Targeted checks for expected facts and supporting quotes | 4/4 | 1/1 |
 
-The live app abstained on all four questions that asked for facts the selected filings did not establish. It also abstained on one answerable question about when NVIDIA expected Rubin shipments to begin. The local retrieval check had found the labeled passage for that question.
+The targeted content checks cover five questions. The quote and link checks confirm that the displayed evidence matches the indexed filing text.
 
-I reviewed the displayed quotes alongside the scores. In one local answer, the app described AMD’s FY2024 agreement to acquire ZT Systems as a completed acquisition. The citation pointed to the right passage, but its wording only supported the agreement.
+**AWS smoke tests passed 3/3.** The deployed app cited MD&A for AMD’s approximately $440 million in net inventory and related charges tied to the Instinct MI308, compared the Instinct GPUs deployed in FY2024 and FY2025, and returned insufficient evidence when asked to identify AMD’s largest MI300X customer.
 
-[Labeled questions](eval/questions_v1_1.jsonl) · [Evaluation runner](eval/run_dev.py) · [Release history](https://github.com/pauljchi/ai-equity-research/releases)
+[Regression questions](eval/questions_v1_1.jsonl) · [MD&A questions](eval/questions_mda.jsonl) · [Evaluation runner](eval/run_dev.py) · [Release history](https://github.com/pauljchi/ai-equity-research/releases)
 
 ## Run locally
 
